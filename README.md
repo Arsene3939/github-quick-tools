@@ -37,10 +37,13 @@ $old = [Environment]::GetEnvironmentVariable('Path', 'User')
 repo_quickcd                    & rem 互動選單
 repo_quickcd <名稱或關鍵字>     & rem 直接切換，或篩選符合的 repo
 repo_quickcd --list             & rem 列出已抓到的 repo
-repo_quickcd --refresh          & rem 重新掃描
+repo_quickcd --refresh          & rem 重新掃描，並顯示所有 repo 的狀態（-q 只掃描）
 repo_quickcd --roots            & rem 顯示掃描根目錄
 repo_quickcd --add D:\Work 2    & rem 新增掃描根目錄，深度 2
 repo_quickcd --remove D:\Work   & rem 移除掃描根目錄
+repo_quickcd --exclude a b      & rem 排除 repo，不再掃描與追蹤（可一次多個）
+repo_quickcd --include a        & rem 取消排除
+repo_quickcd --excludes         & rem 顯示排除清單
 ```
 
 切換後的輸出範例：
@@ -51,7 +54,10 @@ repo_quickcd --remove D:\Work   & rem 移除掃描根目錄
 進度：與 origin/feat/x 同步 | 領先 origin/main 1、落後 2
 ```
 
-- 每次切換會先執行 `git fetch` 取得最新進度，不會 pull，也不會更動工作區。
+- `--refresh`（或 `-r`）會列出每個 repo 的 branch、進度、未提交變更數與開啟中的 PR。
+- 每次切換與 `--refresh` 都會先執行 `git fetch` 取得最新進度，不會 pull，也不會更動工作區。
+- 遠端更新太大、短時間抓不完時（切換 8 秒、重掃 15 秒），會先顯示上次的資料並註明，下載則留在背景繼續。
+- 排除清單存放在 `exclude.txt`，每行可寫完整路徑、資料夾名稱或 `owner/repo`。被排除的 repo 不會出現在選單、狀態與 Tab 補全，也無法用名稱切換。
 - 請在 `cmd.exe` 使用；從 PowerShell 執行時，子程序無法改變目前的資料夾。
 - 設定與快取存放在 `%LOCALAPPDATA%\repo_quickcd\`。預設掃描根目錄是作者慣用的路徑，只會加入實際存在的，請用 `--add` 加入自己的資料夾。
 

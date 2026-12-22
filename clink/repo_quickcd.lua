@@ -45,13 +45,13 @@ local function read_repo_matches()
     return matches
 end
 
-local function read_root_matches()
+local function read_list_matches(file_name)
     local dir = get_data_dir()
     if not dir then
         return {}
     end
-    local roots_file = dir .. "\\roots.txt"
-    local f = io.open(roots_file, "r")
+    local list_file = dir .. "\\" .. file_name
+    local f = io.open(list_file, "r")
     if not f then
         return {}
     end
@@ -73,8 +73,18 @@ local function read_root_matches()
     return matches
 end
 
+local function read_root_matches()
+    return read_list_matches("roots.txt")
+end
+
+local function read_exclude_matches()
+    return read_list_matches("exclude.txt")
+end
+
 local add_parser = clink.argmatcher():addarg(clink.dirmatches)
 local remove_parser = clink.argmatcher():addarg({ read_root_matches })
+local exclude_parser = clink.argmatcher():addarg({ read_repo_matches }):loop()
+local include_parser = clink.argmatcher():addarg({ read_exclude_matches }):loop()
 
 local parser = clink.argmatcher("repo_quickcd", "repo_quickcd.bat")
 parser:addarg({ read_repo_matches })
@@ -84,6 +94,9 @@ parser:addflags(
     "--roots",
     "--add" .. add_parser,
     "--remove" .. remove_parser,
+    "--exclude" .. exclude_parser,
+    "--include" .. include_parser,
+    "--excludes",
     "-h", "--help"
 )
 parser:adddescriptions({
@@ -94,6 +107,9 @@ parser:adddescriptions({
     ["--roots"]   = "顯示掃描根目錄設定",
     ["--add"]     = { " <目錄>", "新增掃描根目錄並重掃" },
     ["--remove"]  = { " <目錄>", "移除掃描根目錄並重掃" },
+    ["--exclude"] = { " <repo>", "排除 repo，不再掃描與追蹤" },
+    ["--include"] = { " <repo>", "取消排除 repo" },
+    ["--excludes"] = "顯示排除清單",
     ["-h"]        = "顯示說明",
     ["--help"]    = "顯示說明",
 })

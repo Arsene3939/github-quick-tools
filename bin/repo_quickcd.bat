@@ -18,6 +18,9 @@ if /i "%~1"=="--list" goto :cmd_list
 if /i "%~1"=="--roots" goto :cmd_roots
 if /i "%~1"=="--add" goto :cmd_add
 if /i "%~1"=="--remove" goto :cmd_remove
+if /i "%~1"=="--exclude" goto :cmd_exclude
+if /i "%~1"=="--include" goto :cmd_include
+if /i "%~1"=="--excludes" goto :cmd_excludes
 
 set "QUERY=%~1"
 goto :query_entry
@@ -25,7 +28,7 @@ goto :query_entry
 :cmd_refresh
 if /i "%~2"=="--quiet" set "QUIET=1"
 if /i "%~2"=="-q" set "QUIET=1"
-call :run_ps "refresh" "" ""
+call :run_ps "refresh" "status" ""
 if errorlevel 1 goto :fail
 endlocal
 exit /b 0
@@ -71,6 +74,35 @@ if errorlevel 1 goto :fail
 endlocal
 exit /b 0
 
+rem --exclude / --include 可一次指定多個，以 | 串接後交給 PowerShell
+:cmd_exclude
+set "LIST_MODE=exclude"
+goto :cmd_list_args
+:cmd_include
+set "LIST_MODE=include"
+:cmd_list_args
+if "%~2"=="" (
+    echo [錯誤] --%LIST_MODE% 需要指定 repo 名稱、owner/repo 或資料夾路徑，可一次指定多個。
+    goto :fail
+)
+set "LIST_ARGS="
+:cmd_list_loop
+if "%~2"=="" goto :cmd_list_run
+set "LIST_ARGS=%LIST_ARGS%|%~2"
+shift /2
+goto :cmd_list_loop
+:cmd_list_run
+call :run_ps "%LIST_MODE%" "%LIST_ARGS%" ""
+if errorlevel 1 goto :fail
+endlocal
+exit /b 0
+
+:cmd_excludes
+call :run_ps "excludes" "" ""
+if errorlevel 1 goto :fail
+endlocal
+exit /b 0
+
 :interactive_entry
 call :ensure_cache
 if errorlevel 1 goto :fail
@@ -98,7 +130,7 @@ if /i "%PICK%"=="q" (
     exit /b 0
 )
 if /i "%PICK%"=="r" (
-    call :run_ps "refresh" "" ""
+    call :run_ps "refresh" "status" ""
     goto :menu_loop
 )
 call :is_digits "%PICK%"
@@ -198,9 +230,11 @@ echo        請執行 %~n0 --refresh 重新掃描。
 goto :fail
 :do_cd_go
 echo 已切換至：%TARGET_DIR%
-endlocal & cd /d "%TARGET_DIR%"
+rem 切換目錄前先記下腳本完整路徑，供 :run_ps 使用
+endlocal & set "RQCD_SELF=%~f0" & cd /d "%TARGET_DIR%"
 call :show_repo_status
 call :show_sync_status
+set "RQCD_SELF="
 exit /b 0
 
 :show_repo_status
@@ -365,9 +399,10 @@ git for-each-ref "--format=%%(upstream:remotename)" "refs/heads/%SY_BRANCH%" > "
 for /f "usebackq delims=" %%L in ("%TMP_SY%") do set "SY_REMOTE=%%L"
 
 :sss_fetch
-rem 只更新遠端追蹤分支，不動工作區；禁止跳出登入提示，連線停滯 5 秒即放棄
-set "GIT_TERMINAL_PROMPT=0"
-set "GCM_INTERACTIVE=never"
+rem 只更新遠端追蹤分支，不動工作區；超過 8 秒則留在背景繼續下載，先顯示現有資料
+set "ROOTS_FILE=%LOCALAPPDATA%\repo_quickcd\roots.txt"
+set "CACHE_FILE=%LOCALAPPDATA%\repo_quickcd\cache.txt"
+set "QUIET=1"
 call :sss_fetch_remote origin
 if not defined SY_REMOTE goto :sss_upstream
 if "%SY_REMOTE%"=="origin" goto :sss_upstream
@@ -416,7 +451,11 @@ exit /b 0
 :sss_fetch_remote
 git remote get-url "%~1" >nul 2>&1
 if errorlevel 1 exit /b 0
-git -c http.lowSpeedLimit=1 -c http.lowSpeedTime=5 fetch --quiet "%~1" >nul 2>&1 <nul
+call :run_ps "fetch" "%CD%" "%~1" >nul 2>&1
+if errorlevel 2 (
+    set "SY_NOTE=（背景下載更新中，依上次抓取的資料）"
+    exit /b 0
+)
 if errorlevel 1 set "SY_NOTE=（fetch 失敗，依上次抓取的資料）"
 exit /b 0
 
@@ -595,7 +634,7 @@ set "RQCD_ARG2=%~3"
 set "RQCD_ROOTS=%ROOTS_FILE%"
 set "RQCD_CACHE=%CACHE_FILE%"
 set "RQCD_QUIET=%QUIET%"
-set "RQCD_SELF=%~f0"
+if not defined RQCD_SELF set "RQCD_SELF=%~f0"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; $raw=Get-Content -LiteralPath $env:RQCD_SELF -Raw -Encoding UTF8; $parts=$raw -split '#__PS_SCANNER__\r?\n',2; & ([ScriptBlock]::Create($parts[1]))"
 exit /b %ERRORLEVEL%
 
@@ -607,17 +646,22 @@ echo   快速切換至本機含有 GitHub remote 的專案資料夾。
 echo   不加參數執行時會顯示互動選單；搭配 Clink 可按 Tab 自動補全合格的 repo 名稱。
 echo.
 echo 選項：
-echo   -r, --refresh         重新掃描設定的根目錄並更新快取
+echo   -r, --refresh         重新掃描設定的根目錄並更新快取，並顯示所有 repo 的狀態
+echo                         （加上 -q 或 --quiet 則只更新快取，不顯示）
 echo   -l, --list            列出所有已抓到的合格 GitHub repo
 echo       --roots           顯示掃描根目錄設定檔路徑與內容
 echo       --add ^<目錄^> [深度]  新增掃描根目錄（預設深度 3）並重新掃描
 echo       --remove ^<目錄^>   移除掃描根目錄並重新掃描
+echo       --exclude ^<repo^>...  排除 repo，之後不掃描也不追蹤（可一次多個）
+echo       --include ^<repo^>...  取消排除（可一次多個）
+echo       --excludes        顯示排除清單
 echo   -h, --help            顯示此說明
 echo.
 echo 範例：
 echo   %~n0                  （開啟互動選單選擇要切換的 repo）
 echo   %~n0 computer_use     （直接切換，或篩選符合的 repo）
 echo   %~n0 --refresh        （重新掃描本機 GitHub repo）
+echo   %~n0 --exclude open-webui  （不再掃描與追蹤 open-webui）
 echo   %~n0 --add D:\Work 2  （新增 D:\Work 為掃描根目錄，最大深度 2）
 endlocal
 exit /b 0
@@ -683,6 +727,74 @@ function Read-Roots {
     return $result
 }
 
+$excludeFile = Join-Path $dataDir 'exclude.txt'
+
+function Read-Excludes {
+    $set = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    if (Test-Path -LiteralPath $excludeFile) {
+        foreach ($raw in [IO.File]::ReadAllLines($excludeFile, $utf8NoBom)) {
+            $line = $raw.Trim().Trim('"').TrimEnd('\')
+            if ($line -and -not $line.StartsWith('#')) { [void]$set.Add($line) }
+        }
+    }
+    return ,$set
+}
+
+function Add-Excludes([string[]]$names) {
+    $cached = @(if (Test-Path -LiteralPath $cacheFile) {
+        foreach ($line in [IO.File]::ReadAllLines($cacheFile, $utf8NoBom)) {
+            $k, $p, $g = $line -split '\|', 3
+            if ($g) { [PSCustomObject]@{ Key = $k; Path = $p; Slug = $g } }
+        }
+    })
+    $set = Read-Excludes
+    $new = @(); $ok = $true
+    foreach ($name in $names) {
+        $n = $name.Trim().TrimEnd('\')
+        $hit = @($cached | Where-Object { $n -in @($_.Key, $_.Path, $_.Slug, (Split-Path -Leaf $_.Path)) })
+        if ($hit.Count -gt 1) {
+            Write-Output "[錯誤] 「$name」符合多個 repo，請改用完整路徑："
+            $hit | ForEach-Object { Write-Output "         $($_.Path)" }
+            $ok = $false; continue
+        }
+        if ($hit.Count -eq 1) { $path = $hit[0].Path }
+        elseif (@($set | Where-Object { $n -in @($_, (Split-Path -Leaf $_)) }).Count -gt 0) {
+            Write-Output "[提示] 已在排除清單中：$name"; continue
+        }
+        elseif (Test-Path -LiteralPath $n -PathType Container) { $path = [IO.Path]::GetFullPath($n).TrimEnd('\') }
+        else { Write-Output "[錯誤] 找不到 repo：$name"; $ok = $false; continue }
+        if ($set.Add($path)) { $new += $path; Write-Output "已排除：$path" }
+        else { Write-Output "[提示] 已在排除清單中：$path" }
+    }
+    if ($new.Count -gt 0) {
+        $lines = @()
+        if (Test-Path -LiteralPath $excludeFile) { $lines += [IO.File]::ReadAllLines($excludeFile, $utf8NoBom) }
+        else {
+            $lines += '# 每行一個要排除的 repo：完整路徑、資料夾名稱或 owner/repo'
+            $lines += '# 以 # 開頭為註解；修改後請執行 repo_quickcd --refresh 更新快取'
+        }
+        [IO.File]::WriteAllLines($excludeFile, [string[]]($lines + $new), $utf8NoBom)
+    }
+    $script:listOk = $ok
+}
+
+function Remove-Excludes([string[]]$names) {
+    $lines = @(if (Test-Path -LiteralPath $excludeFile) { [IO.File]::ReadAllLines($excludeFile, $utf8NoBom) })
+    $ok = $true
+    foreach ($name in $names) {
+        $n = $name.Trim().TrimEnd('\')
+        $drop = @($lines | Where-Object {
+            $e = $_.Trim().Trim('"').TrimEnd('\')
+            $e -and -not $e.StartsWith('#') -and ($n -eq $e -or $n -eq (Split-Path -Leaf $e))
+        })
+        if ($drop.Count -eq 0) { Write-Output "[錯誤] 排除清單中找不到：$name"; $ok = $false; continue }
+        $lines = @($lines | Where-Object { $drop -notcontains $_ })
+        $drop | ForEach-Object { Write-Output "已取消排除：$_" }
+    }
+    if (Test-Path -LiteralPath $excludeFile) { [IO.File]::WriteAllLines($excludeFile, [string[]]$lines, $utf8NoBom) }
+    $script:listOk = $ok
+}
+
 function Get-GitHubSlug([string]$repoDir) {
     $gitPath = Join-Path $repoDir '.git'
     $cfgPath = $null
@@ -717,6 +829,8 @@ function Get-GitHubSlug([string]$repoDir) {
 
 function Invoke-Refresh {
     $roots = Read-Roots
+    $excludes = Read-Excludes
+    $excluded = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     $skip = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     foreach ($n in @(
         '.git','node_modules','.venv','venv','__pycache__','target','dist','build',
@@ -734,9 +848,12 @@ function Invoke-Refresh {
         while ($queue.Count -gt 0) {
             $item = $queue.Dequeue()
             $dir = $item[0]; $dep = $item[1]
+            if ($excludes.Contains($dir.TrimEnd('\'))) { [void]$excluded.Add($dir); continue }
             $gitEntry = Join-Path $dir '.git'
             if (Test-Path -LiteralPath $gitEntry) {
+                if ($excludes.Contains((Split-Path -Leaf $dir))) { [void]$excluded.Add($dir); continue }
                 $slug = Get-GitHubSlug $dir
+                if ($slug -and $excludes.Contains($slug)) { [void]$excluded.Add($dir); continue }
                 if ($slug) {
                     $full = [IO.Path]::GetFullPath($dir).TrimEnd('\')
                     if ($seenPaths.Add($full)) {
@@ -788,13 +905,170 @@ function Invoke-Refresh {
     }
     [IO.File]::WriteAllLines($cacheFile, $outLines, $utf8NoBom)
     if (-not $quiet) {
-        Write-Output "掃描完成，共找到 $($outLines.Count) 個合格的 GitHub repo。"
+        $exText = if ($excluded.Count -gt 0) { "（另排除 $($excluded.Count) 個）" } else { '' }
+        Write-Output "掃描完成，共找到 $($outLines.Count) 個合格的 GitHub repo$exText。"
     }
 }
 
+# 抓取遠端更新並限時等待，回傳 ok / fail / busy；逾時不中斷，留在背景下載完
+$fetchCode = @'
+function Invoke-Fetch([string]$path, [string]$remote, [int]$ms) {
+    $tail = "fetch --quiet `"$remote`""
+    $running = Get-CimInstance Win32_Process -Filter "Name='git.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -and $_.CommandLine.Contains($tail) -and
+            $_.CommandLine.IndexOf("-C `"$path`" ", [StringComparison]::OrdinalIgnoreCase) -ge 0 }
+    if ($running) { return 'busy' }
+    $opt = '-c http.lowSpeedLimit=1 -c http.lowSpeedTime=5'
+    # 視窗是隱藏的，SSH 不能停下來等輸入；使用者自訂過 ssh 指令時則不覆寫
+    if (-not $env:GIT_SSH_COMMAND -and -not (git -C $path config core.sshCommand 2>$null)) {
+        $opt += ' -c core.sshCommand="ssh -o BatchMode=yes"'
+    }
+    try {
+        $p = Start-Process git -ArgumentList "-C `"$path`" $opt $tail" -WindowStyle Hidden -PassThru
+        $null = $p.Handle
+    } catch { return 'fail' }
+    if (-not $p.WaitForExit($ms)) { return 'busy' }
+    if ($p.ExitCode -eq 0) { return 'ok' }
+    return 'fail'
+}
+'@
+
+# 在獨立 runspace 執行：查詢單一 repo 的 branch、進度、未提交變更與開啟中 PR
+$statusWorker = {
+    param([string]$path, [string]$slug, [bool]$hasGh, [string]$fetchCode)
+    . ([ScriptBlock]::Create($fetchCode))
+    function Compare-Ref([string]$name) {
+        $n = git -C $path rev-list --left-right --count "HEAD...refs/remotes/$name" 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            $n = git -C $path rev-list --left-right --count "HEAD...refs/heads/$name" 2>$null
+        }
+        if ($LASTEXITCODE -ne 0 -or -not $n) { return $null }
+        $a, $b = "$n".Trim() -split '\s+'
+        if ($a -eq '0' -and $b -eq '0') { return "與 $name 同步" }
+        if ($b -eq '0') { return "領先 $name $a 個 commit" }
+        if ($a -eq '0') { return "落後 $name $b 個 commit" }
+        return "領先 $name $a、落後 $b"
+    }
+    $r = @{ Branch = ''; Sync = ''; Extra = @() }
+    $branch = git -C $path symbolic-ref -q --short HEAD 2>$null
+    $sha = git -C $path rev-parse --verify -q --short HEAD 2>$null
+    if (-not $branch -and -not $sha) {
+        $r.Branch = '(unknown)'; $r.Sync = '無法讀取 git 狀態'
+        return $r
+    }
+    $r.Branch = if ($branch) { $branch } else { "detached@$sha" }
+
+    $up = $null; $remote = $null
+    if ($branch) {
+        $up = git -C $path for-each-ref '--format=%(upstream:short)' "refs/heads/$branch" 2>$null
+        $remote = git -C $path for-each-ref '--format=%(upstream:remotename)' "refs/heads/$branch" 2>$null
+    }
+    $known = @(git -C $path remote 2>$null)
+    $fetchNote = ''
+    foreach ($rm in (@('origin', $remote) | Select-Object -Unique)) {
+        if (-not $rm -or $known -notcontains $rm) { continue }
+        switch (Invoke-Fetch $path $rm 15000) {
+            'fail' { $fetchNote = '（fetch 失敗，依上次抓取的資料）' }
+            'busy' { $fetchNote = '（背景下載更新中，依上次抓取的資料）' }
+        }
+    }
+
+    if (-not $sha) {
+        $r.Sync = '尚無 commit'
+    } else {
+        $parts = @()
+        if (-not $branch) { $parts += 'detached HEAD' }
+        elseif (-not $up) { $parts += '未設定上游分支' }
+        else {
+            $t = Compare-Ref $up
+            $parts += $(if ($t) { $t } else { "上游 $up 已不存在" })
+        }
+        $base = git -C $path symbolic-ref -q --short refs/remotes/origin/HEAD 2>$null
+        if (-not $base) {
+            foreach ($b in 'main', 'master') {
+                git -C $path rev-parse --verify -q "refs/remotes/origin/$b" 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) { $base = "origin/$b"; break }
+            }
+        }
+        if ($base -and $base -ne $up) {
+            $t = Compare-Ref $base
+            if ($t) { $parts += $t }
+        }
+        $r.Sync = $parts -join ' | '
+    }
+    $r.Sync += $fetchNote
+
+    $dirty = @(git -C $path status --porcelain 2>$null).Count
+    if ($dirty -gt 0) { $r.Extra += "未提交變更 $dirty 個" }
+    if ($hasGh) {
+        $prs = @(gh pr list -R $slug --state open --limit 100 --json number -q '.[].number' 2>$null)
+        if ($LASTEXITCODE -ne 0) { $r.Extra += 'PR 無法查詢' }
+        elseif ($prs.Count -gt 3) {
+            $cnt = if ($prs.Count -ge 100) { '100+' } else { $prs.Count }
+            $r.Extra += "PR 開啟中 $cnt 個"
+        }
+        elseif ($prs.Count -gt 0) { $r.Extra += 'PR ' + (($prs | ForEach-Object { "#$_" }) -join ', ') }
+    }
+    return $r
+}
+
+function Show-AllStatus {
+    $repos = @(foreach ($line in [IO.File]::ReadAllLines($cacheFile, $utf8NoBom)) {
+        $k, $p, $g = $line -split '\|', 3
+        if ($g) { [PSCustomObject]@{ Key = $k; Path = $p; Slug = $g } }
+    })
+    if ($repos.Count -eq 0) { return }
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+        Write-Output '[提示] 未安裝 git，略過狀態查詢。'
+        return
+    }
+    $hasGh = [bool](Get-Command gh -ErrorAction SilentlyContinue)
+    # 同時最多查詢 8 個 repo
+    Write-Output '正在查詢各 repo 狀態...'
+    $pool = [RunspaceFactory]::CreateRunspacePool(1, 8)
+    $pool.Open()
+    $jobs = @(foreach ($repo in $repos) {
+        $ps = [PowerShell]::Create()
+        $ps.RunspacePool = $pool
+        [void]$ps.AddScript($statusWorker.ToString()).AddArgument($repo.Path).AddArgument($repo.Slug).AddArgument($hasGh).AddArgument($fetchCode)
+        [PSCustomObject]@{ Repo = $repo; PS = $ps; Handle = $ps.BeginInvoke() }
+    })
+    $rows = @(foreach ($j in $jobs) {
+        try { $res = @($j.PS.EndInvoke($j.Handle))[-1] } catch { $res = $null }
+        if (-not $res) { $res = @{ Branch = '?'; Sync = '查詢失敗'; Extra = @() } }
+        $j.PS.Dispose()
+        $br = $res.Branch
+        if ($br.Length -gt 30) { $br = $br.Substring(0, 27) + '...' }
+        [PSCustomObject]@{ Key = $j.Repo.Key; Branch = $br; Text = (@($res.Sync) + $res.Extra) -join ' | ' }
+    })
+    $pool.Dispose()
+    $w1 = ($rows | ForEach-Object { $_.Key.Length } | Measure-Object -Maximum).Maximum
+    $w2 = ($rows | ForEach-Object { $_.Branch.Length } | Measure-Object -Maximum).Maximum
+    Write-Output ''
+    Write-Output "=== 所有 Repo 狀態（共 $($rows.Count) 個）==="
+    foreach ($row in $rows) {
+        Write-Output "  $($row.Key.PadRight($w1))  $($row.Branch.PadRight($w2))  $($row.Text)"
+    }
+}
+
+# 禁止 git / gh 跳出登入提示
+$env:GIT_TERMINAL_PROMPT = '0'
+$env:GCM_INTERACTIVE = 'never'
+$env:GH_PROMPT_DISABLED = '1'
+
 switch ($mode) {
+    'fetch' {
+        . ([ScriptBlock]::Create($fetchCode))
+        $ErrorActionPreference = 'Continue'
+        switch (Invoke-Fetch $arg1 $arg2 8000) {
+            'ok'    { exit 0 }
+            'busy'  { exit 2 }
+            default { exit 1 }
+        }
+    }
     'refresh' {
         Invoke-Refresh
+        if ($arg1 -eq 'status' -and -not $quiet) { Show-AllStatus }
     }
     'roots' {
         $roots = Read-Roots
@@ -857,6 +1131,22 @@ switch ($mode) {
         [IO.File]::WriteAllLines($rootsFile, $kept, $utf8NoBom)
         Write-Output "已移除掃描根目錄：$target"
         Invoke-Refresh
+    }
+    { $_ -in 'exclude', 'include' } {
+        $names = @($arg1 -split '\|' | Where-Object { $_.Trim() })
+        if ($mode -eq 'exclude') { Add-Excludes $names } else { Remove-Excludes $names }
+        Invoke-Refresh
+        if (-not $listOk) { exit 1 }
+        exit 0
+    }
+    'excludes' {
+        Write-Output "設定檔：$excludeFile"
+        $set = Read-Excludes
+        if ($set.Count -eq 0) { Write-Output '目前沒有排除任何 repo。' }
+        else {
+            Write-Output "目前排除的 repo（共 $($set.Count) 個）："
+            foreach ($e in $set) { Write-Output "  - $e" }
+        }
     }
     default {
         Write-Output "[錯誤] 未知模式：$mode"
